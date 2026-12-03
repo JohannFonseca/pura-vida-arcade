@@ -283,3 +283,6 @@ impl ArcadeDice {
             .extend_ttl(&DataKey::Board, BOARD_THRESHOLD, BOARD_TTL);
     }
 }
+
+#[cfg(test)]
+mod test;
