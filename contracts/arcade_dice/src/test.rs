@@ -82,7 +82,7 @@ fn play_requires_player_auth() {
     client.play(&p, &3);
 }
 
-use soroban_sdk::testutils::Ledger;
+use soroban_sdk::testutils::{storage::Persistent as _, Ledger};
 
 /// Juega hasta lograr un acierto y devuelve el resultado.
 fn play_until_win(client: &ArcadeDiceClient, p: &Address) -> RollResult {
