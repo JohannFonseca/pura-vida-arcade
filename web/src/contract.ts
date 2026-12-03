@@ -15,21 +15,25 @@ import { Session, signXdr } from "./wallet";
 const server = new rpc.Server(CONFIG.RPC_URL);
 const contract = new Contract(CONFIG.CONTRACT_ID);
 
-export interface RollResult {
+export interface ClimbResult {
+  outcome: number; // 0 = caiste, 1 = avanzaste, 2 = cumbre
+  camp: number;
+  altitude: number;
   roll: number;
-  won: boolean;
-  streak: number;
-  points_earned: number;
-  streak_expires_at: number;
+  chance: number;
+  expires_at: number;
+  points_banked: number;
 }
 export interface PlayerStats {
-  games: number;
-  wins: number;
-  best_streak: number;
+  expeditions: number;
+  summits: number;
+  falls: number;
+  best_camp: number;
   points: number;
 }
-export interface Streak {
-  count: number;
+export interface Expedition {
+  camp: number;
+  steps: number;
   expires_at: number;
 }
 export interface BoardEntry {
@@ -79,12 +83,13 @@ async function write<T>(session: Session, method: string, ...args: any[]): Promi
 const addr = (a: string) => new Address(a).toScVal();
 
 export const api = {
-  play: (s: Session, guess: number) =>
-    write<RollResult>(s, "play", addr(s.address), nativeToScVal(guess, { type: "u32" })),
+  climb: (s: Session, route: 0 | 1) =>
+    write<ClimbResult>(s, "climb", addr(s.address), nativeToScVal(route, { type: "u32" })),
+  cashOut: (s: Session) => write<number>(s, "cash_out", addr(s.address)),
   keepAlive: (s: Session) => write<void>(s, "keep_alive", addr(s.address)),
   stats: (player: string) => read<PlayerStats>("get_stats", addr(player)),
-  streak: (player: string) => read<Streak>("get_streak", addr(player)),
+  expedition: (player: string) => read<Expedition>("get_expedition", addr(player)),
   leaderboard: () => read<BoardEntry[]>("leaderboard"),
-  global: () => read<[number, number]>("global_stats"),
+  global: () => read<[number, number, number]>("global_stats"),
   latestLedger: async () => (await server.getLatestLedger()).sequence,
 };
