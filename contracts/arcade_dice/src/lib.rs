@@ -90,6 +90,7 @@ impl ArcadeDice {
 
     /// Juega una ronda: adivina la cara del dado (1-6).
     /// Requiere la firma del jugador. El resultado lo decide el contrato (PRNG de Soroban).
+    #[allow(deprecated)]
     pub fn play(env: Env, player: Address, guess: u32) -> Result<RollResult, Error> {
         player.require_auth();
         if guess < 1 || guess > 6 {
