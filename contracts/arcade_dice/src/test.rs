@@ -121,3 +121,50 @@ fn playing_after_expiry_restarts_streak_from_one() {
     let r = play_until_win(&client, &p);
     assert_eq!(r.streak, 1);
 }
+
+#[test]
+fn leaderboard_is_sorted_and_capped_at_five() {
+    let (env, client) = setup();
+    for _ in 0..8 {
+        let p = Address::generate(&env);
+        for i in 0..60u32 {
+            client.play(&p, &(i % 6 + 1));
+        }
+    }
+    let board = client.leaderboard();
+    assert!(board.len() <= BOARD_SIZE);
+    let mut prev = u32::MAX;
+    for e in board.iter() {
+        assert!(e.points <= prev);
+        prev = e.points;
+    }
+}
+
+#[test]
+fn leaderboard_has_no_duplicate_players() {
+    let (env, client) = setup();
+    let p = Address::generate(&env);
+    for i in 0..40u32 {
+        client.play(&p, &(i % 6 + 1));
+    }
+    assert_eq!(client.leaderboard().len(), 1);
+}
+
+#[test]
+fn stats_ttl_is_extended_on_play_and_keep_alive() {
+    let (env, client) = setup();
+    let p = Address::generate(&env);
+    client.play(&p, &1);
+    let id = client.address.clone();
+    let key = DataKey::Stats(p.clone());
+    let ttl1 = env.as_contract(&id, || env.storage().persistent().get_ttl(&key));
+    assert!(ttl1 >= STATS_THRESHOLD);
+
+    // Pasan 20 dias; el TTL baja pero keep_alive lo vuelve a subir.
+    env.ledger().with_mut(|l| l.sequence_number += 20 * DAY_LEDGERS);
+    let ttl2 = env.as_contract(&id, || env.storage().persistent().get_ttl(&key));
+    assert!(ttl2 < ttl1);
+    client.keep_alive(&p);
+    let ttl3 = env.as_contract(&id, || env.storage().persistent().get_ttl(&key));
+    assert!(ttl3 >= STATS_THRESHOLD);
+}
