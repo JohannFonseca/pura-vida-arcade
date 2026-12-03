@@ -87,4 +87,91 @@ impl ArcadeDice {
     pub fn version(_env: Env) -> u32 {
         1
     }
+
+    /// Juega una ronda: adivina la cara del dado (1-6).
+    /// Requiere la firma del jugador. El resultado lo decide el contrato (PRNG de Soroban).
+    pub fn play(env: Env, player: Address, guess: u32) -> Result<RollResult, Error> {
+        player.require_auth();
+        if guess < 1 || guess > 6 {
+            return Err(Error::InvalidGuess);
+        }
+
+        let roll: u32 = env.prng().gen_range::<u64>(1..=6) as u32;
+        let won = roll == guess;
+
+        // --- Racha caliente (TEMPORARY): si expiro, empieza en 0.
+        let streak_key = DataKey::Streak(player.clone());
+        let previous: u32 = env
+            .storage()
+            .temporary()
+            .get::<_, Streak>(&streak_key)
+            .map(|s| s.count)
+            .unwrap_or(0);
+        let streak_count = if won { previous + 1 } else { 0 };
+        let expires_at = env.ledger().sequence() + STREAK_TTL;
+        env.storage().temporary().set(
+            &streak_key,
+            &Streak {
+                count: streak_count,
+                expires_at,
+            },
+        );
+        env.storage()
+            .temporary()
+            .extend_ttl(&streak_key, STREAK_TTL, STREAK_TTL);
+
+        // --- Puntos: 10 x multiplicador de racha (tope 5x).
+        let points_earned = if won {
+            10 * streak_count.min(MAX_MULTIPLIER)
+        } else {
+            0
+        };
+
+        // --- Estadisticas del jugador (PERSISTENT).
+        let stats_key = DataKey::Stats(player.clone());
+        let mut stats = env
+            .storage()
+            .persistent()
+            .get::<_, PlayerStats>(&stats_key)
+            .unwrap_or(PlayerStats {
+                games: 0,
+                wins: 0,
+                best_streak: 0,
+                points: 0,
+            });
+        stats.games += 1;
+        if won {
+            stats.wins += 1;
+        }
+        if streak_count > stats.best_streak {
+            stats.best_streak = streak_count;
+        }
+        stats.points += points_earned;
+        env.storage().persistent().set(&stats_key, &stats);
+        env.storage()
+            .persistent()
+            .extend_ttl(&stats_key, STATS_THRESHOLD, STATS_TTL);
+
+        // --- Contadores globales (INSTANCE).
+        let games: u32 = env.storage().instance().get(&DataKey::Games).unwrap_or(0);
+        let wins: u32 = env.storage().instance().get(&DataKey::Wins).unwrap_or(0);
+        env.storage().instance().set(&DataKey::Games, &(games + 1));
+        env.storage()
+            .instance()
+            .set(&DataKey::Wins, &(wins + if won { 1 } else { 0 }));
+        env.storage()
+            .instance()
+            .extend_ttl(BOARD_THRESHOLD, BOARD_TTL);
+
+        env.events()
+            .publish((symbol_short!("played"), player), (roll, won, streak_count));
+
+        Ok(RollResult {
+            roll,
+            won,
+            streak: streak_count,
+            points_earned,
+            streak_expires_at: expires_at,
+        })
+    }
 }
