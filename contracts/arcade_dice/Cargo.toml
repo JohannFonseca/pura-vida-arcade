@@ -1,0 +1,16 @@
+[package]
+name = "arcade_dice"
+version = "0.1.0"
+edition = "2021"
+authors = ["Johann Fonseca"]
+description = "Dado del Chirripo: minijuego Soroban con rachas temporales y TTL"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+soroban-sdk = "25.0.0"
+
+[dev-dependencies]
+soroban-sdk = { version = "25.0.0", features = ["testutils"] }
