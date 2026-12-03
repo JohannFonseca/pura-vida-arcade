@@ -81,3 +81,43 @@ fn play_requires_player_auth() {
     let p = Address::generate(&env);
     client.play(&p, &3);
 }
+
+use soroban_sdk::testutils::Ledger;
+
+/// Juega hasta lograr un acierto y devuelve el resultado.
+fn play_until_win(client: &ArcadeDiceClient, p: &Address) -> RollResult {
+    for i in 0..500u32 {
+        let r = client.play(p, &(i % 6 + 1));
+        if r.won {
+            return r;
+        }
+    }
+    panic!("no hubo acierto en 500 intentos");
+}
+
+#[test]
+fn temporary_streak_expires_but_persistent_stats_survive() {
+    let (env, client) = setup();
+    let p = Address::generate(&env);
+    let r = play_until_win(&client, &p);
+    assert!(client.get_streak(&p).count >= 1);
+    assert_eq!(client.get_streak(&p).expires_at, r.streak_expires_at);
+
+    // Pasa mas de ~1 hora sin jugar: la racha (TEMPORARY) desaparece sola.
+    env.ledger().with_mut(|l| l.sequence_number += STREAK_TTL + 5);
+    assert_eq!(client.get_streak(&p).count, 0);
+
+    // El historial (PERSISTENT) sigue ahi.
+    let s = client.get_stats(&p);
+    assert!(s.wins >= 1 && s.games >= 1);
+}
+
+#[test]
+fn playing_after_expiry_restarts_streak_from_one() {
+    let (env, client) = setup();
+    let p = Address::generate(&env);
+    play_until_win(&client, &p);
+    env.ledger().with_mut(|l| l.sequence_number += STREAK_TTL + 5);
+    let r = play_until_win(&client, &p);
+    assert_eq!(r.streak, 1);
+}
