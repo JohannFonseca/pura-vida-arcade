@@ -177,6 +177,64 @@ impl ArcadeDice {
             streak_expires_at: expires_at,
         })
     }
+
+    /// Estadisticas persistentes del jugador.
+    pub fn get_stats(env: Env, player: Address) -> PlayerStats {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Stats(player))
+            .unwrap_or(PlayerStats {
+                games: 0,
+                wins: 0,
+                best_streak: 0,
+                points: 0,
+            })
+    }
+
+    /// Racha caliente viva (0 si ya expiro: el storage TEMPORARY desaparece solo).
+    pub fn get_streak(env: Env, player: Address) -> Streak {
+        env.storage()
+            .temporary()
+            .get(&DataKey::Streak(player))
+            .unwrap_or(Streak {
+                count: 0,
+                expires_at: 0,
+            })
+    }
+
+    /// Top 5 del salon de la fama.
+    pub fn leaderboard(env: Env) -> Vec<BoardEntry> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Board)
+            .unwrap_or(Vec::new(&env))
+    }
+
+    /// Contadores globales: (partidas, aciertos).
+    pub fn global_stats(env: Env) -> (u32, u32) {
+        let games: u32 = env.storage().instance().get(&DataKey::Games).unwrap_or(0);
+        let wins: u32 = env.storage().instance().get(&DataKey::Wins).unwrap_or(0);
+        (games, wins)
+    }
+
+    /// Cualquiera puede mantener vivo el historial de un jugador y el salon de la fama
+    /// (no modifica datos, solo extiende el TTL persistente). Util antes de que expiren.
+    pub fn keep_alive(env: Env, player: Address) {
+        let stats_key = DataKey::Stats(player);
+        if env.storage().persistent().has(&stats_key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&stats_key, STATS_THRESHOLD, STATS_TTL);
+        }
+        if env.storage().persistent().has(&DataKey::Board) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Board, BOARD_THRESHOLD, BOARD_TTL);
+        }
+        env.storage()
+            .instance()
+            .extend_ttl(BOARD_THRESHOLD, BOARD_TTL);
+    }
 }
 
 impl ArcadeDice {
