@@ -1,24 +1,30 @@
 import { useCallback, useEffect, useState } from "react";
 import { CONFIG } from "./config";
-import { api, BoardEntry, PlayerStats, RollResult, Streak } from "./contract";
+import { api, BoardEntry, ClimbResult, Expedition, PlayerStats } from "./contract";
+import { CAMPS, SUMMIT_BONUS, scoreForCamp } from "./camps";
 import { connectBurner, connectFreighter, disconnect, restoreSession, Session, short } from "./wallet";
-import { Dice } from "./components/Dice";
-import { StreakMeter } from "./components/StreakMeter";
+import { Mountain, Mood } from "./components/Mountain";
+import { NightMeter } from "./components/NightMeter";
 import { Leaderboard } from "./components/Leaderboard";
 
-const EMPTY_STATS: PlayerStats = { games: 0, wins: 0, best_streak: 0, points: 0 };
+const EMPTY_STATS: PlayerStats = { expeditions: 0, summits: 0, falls: 0, best_camp: 0, points: 0 };
+const NO_EXP: Expedition = { camp: 0, steps: 0, expires_at: 0 };
+
+type Busy = "connect" | "safe" | "short" | "cash" | "keep" | null;
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
-  const [guess, setGuess] = useState<number>(0);
-  const [busy, setBusy] = useState<"connect" | "play" | "keep" | null>(null);
-  const [result, setResult] = useState<RollResult | null>(null);
-  const [lastGuess, setLastGuess] = useState<number>(0);
+  const [busy, setBusy] = useState<Busy>(null);
+  const [exp, setExp] = useState<Expedition>(NO_EXP);
   const [stats, setStats] = useState<PlayerStats>(EMPTY_STATS);
-  const [streak, setStreak] = useState<Streak>({ count: 0, expires_at: 0 });
   const [board, setBoard] = useState<BoardEntry[]>([]);
-  const [global, setGlobal] = useState<[number, number]>([0, 0]);
+  const [global, setGlobal] = useState<[number, number, number]>([0, 0, 0]);
   const [ledger, setLedger] = useState(0);
+  const [mood, setMood] = useState<Mood>("idle");
+  const [message, setMessage] = useState<{ kind: "info" | "win" | "lose"; text: string }>({
+    kind: "info",
+    text: "Elige tu ruta. El contrato decide si avanzas o caes.",
+  });
   const [tx, setTx] = useState<{ hash: string; label: string } | null>(null);
   const [error, setError] = useState("");
 
@@ -29,9 +35,9 @@ export default function App() {
       setGlobal(g);
       setLedger(l);
       if (s) {
-        const [st, sk] = await Promise.all([api.stats(s.address), api.streak(s.address)]);
+        const [st, ex] = await Promise.all([api.stats(s.address), api.expedition(s.address)]);
         setStats(st);
-        setStreak(sk);
+        setExp(ex);
       }
     } catch (e: any) {
       setError(e?.message ?? "No se pudo leer la red.");
@@ -45,7 +51,6 @@ export default function App() {
     });
   }, [refresh]);
 
-  // Reloj de ledgers: avanza cada 5 s y re-sincroniza cada 30 s.
   useEffect(() => {
     const tick = setInterval(() => setLedger((l) => (l ? l + 1 : l)), CONFIG.SECONDS_PER_LEDGER * 1000);
     const sync = setInterval(() => refresh(session), 30000);
@@ -69,19 +74,55 @@ export default function App() {
     }
   }
 
-  async function play() {
-    if (!session || !guess) return;
+  async function climb(route: 0 | 1) {
+    if (!session) return;
     setError("");
-    setBusy("play");
-    setResult(null);
-    setLastGuess(guess);
+    setBusy(route === 0 ? "safe" : "short");
+    setMood("idle");
+    const before = exp.camp;
     try {
-      const r = await api.play(session, guess);
-      setResult(r.value);
-      setTx({ hash: r.hash, label: "partida" });
+      const r = await api.climb(session, route);
+      const res: ClimbResult = r.value;
+      setTx({ hash: r.hash, label: "paso" });
+      if (res.outcome === 0) {
+        setMood("fell");
+        setMessage({
+          kind: "lose",
+          text: `¡Caíste! Tirada ${res.roll} contra ${res.chance} % de éxito. Perdiste el avance desde ${CAMPS[before].name}.`,
+        });
+      } else if (res.outcome === 2) {
+        setMood("summit");
+        setMessage({
+          kind: "win",
+          text: `¡CUMBRE DEL CHIRRIPÓ! 3 821 m. Cobro automático: +${res.points_banked} pts (incluye +${SUMMIT_BONUS} de bono).`,
+        });
+      } else {
+        setMood("up");
+        setMessage({
+          kind: "win",
+          text: `Avanzaste a ${CAMPS[res.camp].name} (${res.altitude.toLocaleString("es-CR")} m). Tirada ${res.roll} contra ${res.chance} %.`,
+        });
+      }
       await refresh(session);
     } catch (e: any) {
-      setError(e?.message ?? "La partida fallo.");
+      setError(e?.message ?? "El paso falló.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function cashOut() {
+    if (!session) return;
+    setError("");
+    setBusy("cash");
+    try {
+      const r = await api.cashOut(session);
+      setTx({ hash: r.hash, label: "cobro" });
+      setMood("idle");
+      setMessage({ kind: "win", text: `Bajaste sano y salvo. Guardaste +${r.value} pts en tu historial.` });
+      await refresh(session);
+    } catch (e: any) {
+      setError(e?.message ?? "No se pudo cobrar.");
     } finally {
       setBusy(null);
     }
@@ -94,6 +135,7 @@ export default function App() {
     try {
       const r = await api.keepAlive(session);
       setTx({ hash: r.hash, label: "keep_alive" });
+      setMessage({ kind: "info", text: "TTL de tu historial y del salón de la fama extendido ~30 días." });
     } catch (e: any) {
       setError(e?.message ?? "No se pudo extender el TTL.");
     } finally {
@@ -101,18 +143,21 @@ export default function App() {
     }
   }
 
-  const ledgersLeft = Math.max(0, streak.expires_at - ledger);
-  const shownFace = result ? result.roll : guess || 6;
+  const ledgersLeft = Math.max(0, exp.expires_at - ledger);
+  const active = exp.camp > 0 && ledgersLeft > 0;
+  const camp = active ? exp.camp : 0;
+  const atRisk = active ? scoreForCamp(camp) : 0;
+  const disabled = !session || busy !== null;
 
   return (
     <div className="shell">
       <header className="top">
         <div>
-          <p className="eyebrow">Pura Vida Bootcamp · Campamento 03</p>
-          <h1>Dado del <em>Chirripó</em></h1>
+          <p className="eyebrow">Pura Vida Bootcamp · Campamento 03 · Stellar Testnet</p>
+          <h1>Escalada al <em>Chirripó</em></h1>
           <p className="lede">
-            Adivina la cara del dado. El contrato en Stellar Testnet tira el dado, cuenta tu racha caliente y guarda tu
-            historial. Si dejas de jugar, la racha se apaga sola (TTL).
+            Sube por los campamentos reales del bootcamp. Cada paso lo decide el contrato: sendero seguro o atajo
+            peligroso. Cobra a tiempo o arriésgalo todo por la cumbre.
           </p>
         </div>
         <div className="wallet">
@@ -126,8 +171,8 @@ export default function App() {
                   disconnect();
                   setSession(null);
                   setStats(EMPTY_STATS);
-                  setStreak({ count: 0, expires_at: 0 });
-                  setResult(null);
+                  setExp(NO_EXP);
+                  setMood("idle");
                 }}
               >
                 Salir
@@ -150,65 +195,61 @@ export default function App() {
 
       <main className="grid">
         <section className="card arena">
-          <h2>La mesa</h2>
-          <div className="stage">
-            <Dice value={shownFace} rolling={busy === "play"} />
-            <div className="verdict" aria-live="polite">
-              {busy === "play" && <p className="muted">Firmando y tirando el dado on-chain…</p>}
-              {!busy && result && (
-                <p className={result.won ? "win" : "lose"}>
-                  {result.won
-                    ? `¡Acertaste! Salió ${result.roll}. +${result.points_earned} pts`
-                    : `Salió ${result.roll}, elegiste ${lastGuess}. La racha se reinicia.`}
+          <div className="arena-grid">
+            <Mountain camp={camp} best={stats.best_camp} mood={mood} />
+            <div className="controls">
+              <h2>{active ? CAMPS[camp].name : "Listo para salir de San Gerardo"}</h2>
+              <p className="stakes">
+                {active ? (
+                  <>
+                    Llevas <b>{atRisk} pts</b> en juego. Si caes, los pierdes.
+                  </>
+                ) : (
+                  <>Aún no has salido. Los puntos se ganan al cobrar o al llegar a la cumbre.</>
+                )}
+              </p>
+
+              <button className="route safe" disabled={disabled} onClick={() => climb(0)}>
+                <span className="r-title">{busy === "safe" ? "Subiendo…" : "Sendero seguro"}</span>
+                <span className="r-sub">75 % de éxito · +1 campamento</span>
+              </button>
+              <button className="route risky" disabled={disabled} onClick={() => climb(1)}>
+                <span className="r-title">{busy === "short" ? "Trepando…" : "Atajo por la cresta"}</span>
+                <span className="r-sub">45 % de éxito · +2 campamentos</span>
+              </button>
+              <button className="route cash" disabled={disabled || !active} onClick={cashOut}>
+                <span className="r-title">{busy === "cash" ? "Bajando…" : "Cobrar y bajar"}</span>
+                <span className="r-sub">{active ? `Guardar +${atRisk} pts` : "Necesitas llegar a un campamento"}</span>
+              </button>
+              {!session && <p className="muted">Conecta tu billetera para empezar la escalada.</p>}
+
+              <p className={`verdict ${message.kind}`} aria-live="polite">{message.text}</p>
+              {tx && (
+                <p className="muted">
+                  Última tx ({tx.label}):{" "}
+                  <a href={CONFIG.EXPLORER_TX + tx.hash} target="_blank" rel="noreferrer">
+                    {tx.hash.slice(0, 10)}…
+                  </a>
                 </p>
               )}
-              {!busy && !result && <p className="muted">Elige una cara y tira.</p>}
             </div>
           </div>
-
-          <div className="faces" role="radiogroup" aria-label="Tu apuesta">
-            {[1, 2, 3, 4, 5, 6].map((n) => (
-              <button
-                key={n}
-                role="radio"
-                aria-checked={guess === n}
-                className={guess === n ? "face active" : "face"}
-                onClick={() => setGuess(n)}
-                disabled={busy === "play"}
-              >
-                <Dice value={n} size="sm" />
-              </button>
-            ))}
-          </div>
-
-          <button className="primary big" disabled={!session || !guess || busy === "play"} onClick={play}>
-            {!session ? "Conecta tu billetera para jugar" : busy === "play" ? "Tirando…" : guess ? `Tirar con el ${guess}` : "Elige una cara"}
-          </button>
-
-          {tx && (
-            <p className="muted txline">
-              Última {tx.label}:{" "}
-              <a href={CONFIG.EXPLORER_TX + tx.hash} target="_blank" rel="noreferrer">
-                {tx.hash.slice(0, 10)}…
-              </a>
-            </p>
-          )}
         </section>
 
         <aside className="side">
           <section className="card">
-            <StreakMeter count={streak.count} ledgersLeft={ledgersLeft} />
+            <NightMeter active={active} ledgersLeft={ledgersLeft} />
           </section>
 
           <section className="card">
             <h2>Tu historial</h2>
             <dl className="stats">
-              <div><dt>Partidas</dt><dd>{stats.games}</dd></div>
-              <div><dt>Aciertos</dt><dd>{stats.wins}</dd></div>
-              <div><dt>Mejor racha</dt><dd>{stats.best_streak}</dd></div>
               <div><dt>Puntos</dt><dd>{stats.points}</dd></div>
+              <div><dt>Cumbres</dt><dd>{stats.summits}</dd></div>
+              <div><dt>Caídas</dt><dd>{stats.falls}</dd></div>
+              <div><dt>Mejor camp.</dt><dd>{stats.best_camp}</dd></div>
             </dl>
-            <button className="ghost" disabled={!session || busy === "keep"} onClick={keepAlive}>
+            <button className="ghost" disabled={!session || busy !== null} onClick={keepAlive}>
               {busy === "keep" ? "Extendiendo…" : "Mantener vivo mi historial (+30 días TTL)"}
             </button>
           </section>
@@ -217,7 +258,7 @@ export default function App() {
             <h2>Salón de la fama</h2>
             <Leaderboard board={board} me={session?.address} />
             <p className="muted">
-              {global[0]} partidas en total · {global[1]} aciertos ·{" "}
+              {global[0]} pasos · {global[1]} caídas · {global[2]} cumbres ·{" "}
               <a href={CONFIG.EXPLORER_CONTRACT + CONFIG.CONTRACT_ID} target="_blank" rel="noreferrer">
                 ver contrato
               </a>
@@ -228,8 +269,8 @@ export default function App() {
 
       <footer className="foot">
         <p>
-          Contrato <code>{short(CONFIG.CONTRACT_ID)}</code> en Stellar Testnet · racha en storage <b>temporal</b>,
-          historial y salón de la fama en storage <b>persistente</b>.
+          Contrato <code>{short(CONFIG.CONTRACT_ID)}</code> · expedición en storage <b>temporal</b> (si te duermes, cae
+          la noche) · historial y salón de la fama en storage <b>persistente</b>.
         </p>
       </footer>
     </div>
