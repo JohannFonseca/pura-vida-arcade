@@ -8,7 +8,7 @@ export function Leaderboard({ board, me }: { board: BoardEntry[]; me?: string })
       {board.map((e, i) => (
         <li key={e.player} className={e.player === me ? "me" : ""}>
           <span className="rank">{i + 1}</span>
-          <span className="who">{short(e.player)}{e.player === me ? " (vos)" : ""}</span>
+          <span className="who">{short(e.player)}{e.player === me ? " (tú)" : ""}</span>
           <span className="pts">{e.points} pts</span>
         </li>
       ))}
