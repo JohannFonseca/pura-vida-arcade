@@ -140,3 +140,88 @@ fn climb_requires_player_auth() {
     let client = ArcadeDiceClient::new(&env, &id);
     client.climb(&Address::generate(&env), &0);
 }
+
+#[test]
+fn expedition_is_temporary_night_falls_but_history_persists() {
+    let (env, client) = setup();
+    let p = Address::generate(&env);
+    climb_until_advance(&client, &p);
+    assert!(client.get_expedition(&p).camp >= 1);
+
+    // Pasa mas de ~1 hora sin dar otro paso: cae la noche y el storage TEMPORARY desaparece.
+    env.ledger()
+        .with_mut(|l| l.sequence_number += EXPEDITION_TTL + 5);
+    assert_eq!(client.get_expedition(&p).camp, 0);
+    assert_eq!(client.try_cash_out(&p), Err(Ok(Error::NothingToCashOut)));
+
+    // El historial PERSISTENT sigue ahi.
+    assert!(client.get_stats(&p).best_camp >= 1);
+}
+
+#[test]
+fn climbing_after_night_starts_a_new_expedition() {
+    let (env, client) = setup();
+    let p = Address::generate(&env);
+    climb_until_advance(&client, &p);
+    env.ledger()
+        .with_mut(|l| l.sequence_number += EXPEDITION_TTL + 5);
+    let before = client.get_stats(&p).expeditions;
+    client.climb(&p, &0);
+    assert_eq!(client.get_stats(&p).expeditions, before + 1);
+}
+
+#[test]
+fn leaderboard_is_sorted_capped_and_unique() {
+    let (env, client) = setup();
+    for _ in 0..8 {
+        let p = Address::generate(&env);
+        for _ in 0..30 {
+            let r = client.climb(&p, &0);
+            if r.outcome == 1 {
+                client.cash_out(&p);
+            }
+        }
+    }
+    let board = client.leaderboard();
+    assert!(board.len() <= BOARD_SIZE);
+    let mut prev = u32::MAX;
+    let mut seen = soroban_sdk::Vec::<Address>::new(&env);
+    for e in board.iter() {
+        assert!(e.points <= prev);
+        prev = e.points;
+        assert!(!seen.contains(&e.player));
+        seen.push_back(e.player);
+    }
+}
+
+#[test]
+fn stats_ttl_extends_on_play_and_keep_alive() {
+    let (env, client) = setup();
+    let p = Address::generate(&env);
+    client.climb(&p, &0);
+    let id = client.address.clone();
+    let key = DataKey::Stats(p.clone());
+    let ttl1 = env.as_contract(&id, || env.storage().persistent().get_ttl(&key));
+    assert!(ttl1 >= STATS_THRESHOLD);
+    env.ledger()
+        .with_mut(|l| l.sequence_number += 20 * DAY_LEDGERS);
+    let ttl2 = env.as_contract(&id, || env.storage().persistent().get_ttl(&key));
+    assert!(ttl2 < ttl1);
+    client.keep_alive(&p);
+    let ttl3 = env.as_contract(&id, || env.storage().persistent().get_ttl(&key));
+    assert!(ttl3 >= STATS_THRESHOLD);
+}
+
+#[test]
+fn global_counters_add_up() {
+    let (env, client) = setup();
+    let mut climbs = 0;
+    for i in 0..25u32 {
+        let p = Address::generate(&env);
+        client.climb(&p, &(i % 2));
+        climbs += 1;
+    }
+    let (c, falls, summits) = client.global_stats();
+    assert_eq!(c, climbs);
+    assert!(falls <= c && summits <= c);
+}
