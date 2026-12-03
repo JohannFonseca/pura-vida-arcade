@@ -152,6 +152,9 @@ impl ArcadeDice {
             .persistent()
             .extend_ttl(&stats_key, STATS_THRESHOLD, STATS_TTL);
 
+        // --- Salon de la fama (PERSISTENT, top 5 por puntos).
+        Self::update_board(&env, &player, stats.points);
+
         // --- Contadores globales (INSTANCE).
         let games: u32 = env.storage().instance().get(&DataKey::Games).unwrap_or(0);
         let wins: u32 = env.storage().instance().get(&DataKey::Wins).unwrap_or(0);
@@ -173,5 +176,52 @@ impl ArcadeDice {
             points_earned,
             streak_expires_at: expires_at,
         })
+    }
+}
+
+impl ArcadeDice {
+    /// Inserta/actualiza al jugador en el top 5 (ordenado de mayor a menor) y renueva el TTL.
+    fn update_board(env: &Env, player: &Address, points: u32) {
+        let old: Vec<BoardEntry> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Board)
+            .unwrap_or(Vec::new(env));
+
+        // Quitamos la entrada previa del jugador (si existia).
+        let mut rest: Vec<BoardEntry> = Vec::new(env);
+        for e in old.iter() {
+            if e.player != *player {
+                rest.push_back(e);
+            }
+        }
+
+        // Insertamos en la posicion correcta.
+        let mut board: Vec<BoardEntry> = Vec::new(env);
+        let mut inserted = false;
+        for e in rest.iter() {
+            if !inserted && points > e.points {
+                board.push_back(BoardEntry {
+                    player: player.clone(),
+                    points,
+                });
+                inserted = true;
+            }
+            board.push_back(e);
+        }
+        if !inserted {
+            board.push_back(BoardEntry {
+                player: player.clone(),
+                points,
+            });
+        }
+        while board.len() > BOARD_SIZE {
+            board.pop_back();
+        }
+
+        env.storage().persistent().set(&DataKey::Board, &board);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Board, BOARD_THRESHOLD, BOARD_TTL);
     }
 }
