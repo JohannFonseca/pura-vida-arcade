@@ -2,6 +2,7 @@ import {
   isConnected,
   requestAccess,
   getAddress,
+  getNetwork,
   signTransaction,
 } from "@stellar/freighter-api";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
@@ -40,7 +41,11 @@ export async function connectFreighter(): Promise<Session> {
   }
   const r = await requestAccess();
   if (r.error || !r.address) {
-    throw new Error(typeof r.error === "string" ? r.error : r.error?.message || "Freighter rechazo la conexion.");
+    throw new Error(typeof r.error === "string" ? r.error : r.error?.message || "Freighter rechazó la conexión.");
+  }
+  const net = await getNetwork();
+  if (!net.error && net.networkPassphrase && net.networkPassphrase !== CONFIG.NETWORK_PASSPHRASE) {
+    throw new Error(`Freighter está en ${net.network || "otra red"}. Cámbialo a TESTNET y vuelve a conectar.`);
   }
   localStorage.setItem(MODE_KEY, "freighter");
   return { address: r.address, mode: "freighter" };
