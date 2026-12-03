@@ -6,6 +6,7 @@ import { connectBurner, connectFreighter, disconnect, restoreSession, Session, s
 import { Mountain, Mood } from "./components/Mountain";
 import { NightMeter } from "./components/NightMeter";
 import { Leaderboard } from "./components/Leaderboard";
+import { sfx } from "./sound";
 
 const EMPTY_STATS: PlayerStats = { expeditions: 0, summits: 0, falls: 0, best_camp: 0, points: 0 };
 const NO_EXP: Expedition = { camp: 0, steps: 0, expires_at: 0 };
@@ -86,18 +87,21 @@ export default function App() {
       setTx({ hash: r.hash, label: "paso" });
       if (res.outcome === 0) {
         setMood("fell");
+        sfx.fall();
         setMessage({
           kind: "lose",
           text: `¡Caíste! Tirada ${res.roll} contra ${res.chance} % de éxito. Perdiste el avance desde ${CAMPS[before].name}.`,
         });
       } else if (res.outcome === 2) {
         setMood("summit");
+        sfx.summit();
         setMessage({
           kind: "win",
           text: `¡CUMBRE DEL CHIRRIPÓ! 3 821 m. Cobro automático: +${res.points_banked} pts (incluye +${SUMMIT_BONUS} de bono).`,
         });
       } else {
         setMood("up");
+        sfx.up();
         setMessage({
           kind: "win",
           text: `Avanzaste a ${CAMPS[res.camp].name} (${res.altitude.toLocaleString("es-CR")} m). Tirada ${res.roll} contra ${res.chance} %.`,
@@ -119,6 +123,7 @@ export default function App() {
       const r = await api.cashOut(session);
       setTx({ hash: r.hash, label: "cobro" });
       setMood("idle");
+      sfx.cash();
       setMessage({ kind: "win", text: `Bajaste sano y salvo. Guardaste +${r.value} pts en tu historial.` });
       await refresh(session);
     } catch (e: any) {
